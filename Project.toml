@@ -1,0 +1,18 @@
+name = "Just"
+uuid = "b0c6a8f2-6f0e-4d53-9a3e-2f6f0c2a7d11"
+version = "0.1.0"
+authors = ["Joshua Just"]
+
+[deps]
+Julog = "5d8bcb5e-2b2c-4a96-a2b1-d40b3d3c344f"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+
+[compat]
+Julog = "0.1.15"
+julia = "1.10"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]
