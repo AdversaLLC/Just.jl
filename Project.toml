@@ -1,6 +1,6 @@
 name = "Just"
 uuid = "b0c6a8f2-6f0e-4d53-9a3e-2f6f0c2a7d11"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Joshua Just"]
 
 [deps]

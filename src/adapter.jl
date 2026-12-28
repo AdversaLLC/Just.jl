@@ -13,6 +13,33 @@ mutable struct Fast
     asked::Int
 end
 
+"A version that went wrong: on which question, and how."
+struct Failure
+    kind::String
+    question::Term
+    reason::String
+    when::String
+end
+
+"Writes a failure down, also in a file beside what was learned, so it can be read later."
+function failed!(kb, kind, question, reason)
+    f = Failure(kind, question, reason, Libc.strftime("%Y-%m-%d %H:%M", time()))
+    push!(kb.failed, f)
+    kb.lessons.file === nothing && return
+    try
+        mkpath(dirname(kb.lessons.file); mode = 0o700)
+        open(io -> println(io, in_words(f)), joinpath(dirname(kb.lessons.file), "failures.txt"), "a")
+    catch err
+        err isa Union{SystemError,Base.IOError} || rethrow()
+        @warn "Just could not write the failure down" reason = sprint(showerror, err)
+    end
+end
+in_words(f::Failure) = "$(f.when)  $(f.kind): on $(pretty(f.question)) $(replace(f.reason, '\n' => ' '))"
+
+"Every fast version that went wrong, and where."
+failures(kb) = Explanation(isempty(kb.failed) ? "No failures so far." : join((in_words(f) for f in kb.failed), "\n"))
+past_mistakes(kb, kind) = unique(f.question for f in kb.failed if f.kind == kind)
+
 const SECOND_LOOK = 100   # one in so many fast answers is compared with the rules
 const FEWEST_TESTS = 3
 
@@ -59,7 +86,7 @@ function brief(kb, kind::String)
         Examples:
         $(join(examples, "\n"))
 
-        Swap it in with faster!(kb, "$kind", your_function; tests = [questions]).""")
+$(isempty(past_mistakes(kb, kind)) ? "" : "        Earlier versions went wrong here, so take care:\n" * join(("        " * in_words(f) for f in kb.failed if f.kind == kind), "\n") * "\n\n")        Swap it in with faster!(kb, "$kind", your_function; tests = [questions]).""")
 end
 
 "The known values and the unknown names of a question, or nothing when it is more than a plain question."
@@ -92,19 +119,23 @@ same_rows(a, b) = Set(repr(collect(pairs(r))) for r in a) == Set(repr(collect(pa
 """
     faster!(kb, "path(+,-)", f; tests = questions)
 
-Use `f` for this kind of question, if it gives the same answers as the rules on every test.
+Use `f` for this kind of question, if it gives the same answers as the rules on every test,
+and on every question an earlier version got wrong.
 `f` can be plain Julia, or a call into Rust.
 """
 function faster!(kb, kind::String, f; tests)
     tests = Term[t for t in tests]
     length(tests) >= FEWEST_TESTS || throw(LogicError("give at least $FEWEST_TESTS test questions"))
-    for q in tests
+    for q in union(tests, past_mistakes(kb, kind))
         parts = split_question([q])
         parts !== nothing && shape([q], false) == kind || throw(LogicError("$(pretty(q)) is not a question like `$kind`"))
         right = by_rules(kb, [q], false)
         got = try Base.invokelatest(run_fast, f, parts...) catch err; err end
-        got isa Exception && throw(LogicError("not swapped in: on $(pretty(q)) it failed with: $(sprint(showerror, got))"))
-        same_rows(got, right) || throw(LogicError("not swapped in: on $(pretty(q)) the rules say $(repr(values.(right))), it says $(repr(values.(got)))"))
+        wrong = got isa Exception ? "it failed with: $(sprint(showerror, got))" :
+                same_rows(got, right) ? nothing : "the rules say $(repr(values.(right))), it says $(repr(values.(got)))"
+        wrong === nothing && continue
+        failed!(kb, kind, q, wrong)
+        throw(LogicError("not swapped in: on $(pretty(q)) $wrong"))
     end
     kb.fast[kind] = Fast(f, 0)
     kb
@@ -123,13 +154,15 @@ function quick_answer(kb, goals, kind)
         Base.invokelatest(run_fast, v.work, parts...)
     catch err
         delete!(kb.fast, kind)
+        failed!(kb, kind, goals[1], "it failed with: $(sprint(showerror, err))")
         @warn "Just: the fast version of `$kind` failed and was swapped out; the rules answer again" reason = sprint(showerror, err)
         return nothing
     end
     v.asked % SECOND_LOOK == 0 || return got
-    right = by_rules(kb, goals, false)
+    right = try by_rules(kb, goals, false) catch err; err isa Trouble ? (return got) : rethrow() end
     same_rows(got, right) && return got
     delete!(kb.fast, kind)
+    failed!(kb, kind, goals[1], "the rules say $(repr(values.(right))), it says $(repr(values.(got)))")
     @warn "Just: the fast version of `$kind` gave a wrong answer and was swapped out; the rules answer again. Up to $(SECOND_LOOK - 1) answers before this one were not checked." question = pretty(goals[1])
     right
 end

@@ -1,6 +1,10 @@
 # Just.jl
 
+**The code that codes to code better.**
+
 Created by Joshua Just.
+
+No code can promise 100%. We promise to show every failure, learn from it, and keep gunning for 100%.
 
 I want a language that gets better at running its own code. It should be easy for people and AI to read, tell you what went wrong in plain words, and rewrite its slow parts while it runs. Just.jl is my first step toward that.
 
@@ -9,14 +13,14 @@ You write rules in Julia, and a Prolog engine works out the answers. Prolog is t
 ```julia
 using Just
 
-family = Logic(@julog [
+family = Logic(@just [
     parent(tom, bob) <<= true,
     parent(bob, ann) <<= true,
     grand(X, Z) <<= parent(X, Y) & parent(Y, Z)])
 
-ask(family, @julog(grand(tom, Who)))    # who is Tom's grandchild? ann
-holds(family, @julog(grand(tom, ann)))  # true
-why(family, @julog(grand(tom, ann)))
+ask(family, @just(grand(tom, Who)))    # who is Tom's grandchild? ann
+holds(family, @just(grand(tom, ann)))  # true
+why(family, @just(grand(tom, ann)))
 ```
 
 `why` prints the reasons:
@@ -42,6 +46,12 @@ faster!(family, "grand(+,-)", my_function; tests = my_questions)
 ```
 
 The new version only goes in if it matches the rule on every test question. After that, one answer in 100 is checked against the rule. If one is wrong, the fast version is thrown out and the rule takes over.
+
+## How it learns from failures
+
+Every time a fast version gets something wrong, Just.jl writes down the question and what went wrong. `failures(family)` shows the list. That question becomes a test every later version has to pass, and `brief` tells the next person or AI about it.
+
+The written list is kept when you close the program. The tests made from it aren't yet.
 
 ## One test so far
 
@@ -71,12 +81,13 @@ Pkg.add(url = "https://github.com/AdversaLLC/Just.jl")
 - Passing the tests doesn't prove a fast version is always right. Up to 99 answers can go unchecked before a mistake is caught.
 - Put brackets around comparisons in rules: `age(X, N) & (N >= 18)`. Words starting with a capital letter are unknowns.
 - Every question to an engine costs roughly 0.1 to 0.2 milliseconds. Tiny jobs are better in plain Julia.
+- The engines can't calculate with infinity or NaN. Julog steps in for those questions, which is slower.
 - `why` doesn't work yet with rules that use `cut`.
 - Only load rules you trust. They run as programs on your computer.
 
 ## What's next
 
-It can't write its own faster versions yet. That's what I want to build next: it finds its slowest rule, gets a new version written in the background, tests it, and swaps it in. After that come versions in Rust, and fast parts inside other fast parts.
+It can't write its own faster versions yet. A person or an AI still has to. That's what I want to build next: it finds its slowest rule, gets a new version written in the background, tests it, and swaps it in. After that come versions in Rust, and fast parts inside other fast parts.
 
 ## Thanks
 

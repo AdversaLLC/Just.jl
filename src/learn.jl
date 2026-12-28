@@ -3,6 +3,8 @@
 const TRIALS = 3        # times each engine is tried on a new kind of question
 const LOOK_AGAIN = 200  # after so many questions of one kind, the other engine gets a new try
 
+const Trouble = Union{TooLong,LogicError,SumError}
+
 mutable struct Lesson
     times::Dict{Symbol,Vector{Float64}}
     asked::Int
@@ -75,7 +77,7 @@ function choose(work, kb, kind)
         try
             return work(engine!(kb, name))
         catch err
-            err isa Union{TooLong,LogicError} || rethrow()
+            err isa Trouble || rethrow()
             return try work(engine!(kb, other(name))) catch; throw(err) end
         end
     end
@@ -86,7 +88,7 @@ function choose(work, kb, kind)
             push!(s.times[name], round(t; digits = 1))
             length(s.times[name]) > TRIALS && popfirst!(s.times[name])
         catch err
-            err isa Union{TooLong,LogicError} || rethrow()
+            err isa Trouble || rethrow()
             failure === nothing && (failure = err)
         end
     end

@@ -29,7 +29,7 @@ push_quote(out) = (print(out, '\''); out)
 
 number(x::Bool) = string(x)
 number(x::Integer) = string(x)
-number(x::AbstractFloat) = isfinite(x) ? string(Float64(x)) : throw(LogicError("$x cannot be used in rules"))
+number(x::AbstractFloat) = isfinite(x) ? string(Float64(x)) : throw(SumError("the engines cannot calculate with $x"))
 
 term(w::Writer, v::Var) = get!(() -> "_V$(length(w.names))", w.names, v.name)
 function term(::Writer, c::Const)

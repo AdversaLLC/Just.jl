@@ -111,7 +111,7 @@ function reply(e::Engine, message::String, seconds)
         end
     end
     answer.name == :ok && return answer.args[1]
-    throw(LogicError(trouble(answer.args[1])))
+    throw(trouble(answer.args[1]))
 end
 
 function receive(io)
@@ -155,9 +155,9 @@ function trouble(e::Term)
         inside = inside.args[1]
     end
     what = inside isa Term && !(inside isa Var) ? inside.name : nothing
-    what == :instantiation_error && return "a value was needed before it was known. Put the step that finds the value earlier in the rule."
-    what == :type_error && return "the wrong kind of value: expected $(inside.args[1]), got $(pretty(inside.args[2]))"
-    what == :evaluation_error && return "this sum has no answer: $(pretty(inside.args[1]))"
-    what == :resource_error && return "it ran out of memory. Often a rule that calls itself without end."
-    "the engine reported: $text"
+    what == :instantiation_error && return LogicError("a value was needed before it was known. Put the step that finds the value earlier in the rule.")
+    what == :type_error && return LogicError("the wrong kind of value: expected $(inside.args[1]), got $(pretty(inside.args[2]))")
+    what == :evaluation_error && return SumError("this sum has no answer: $(pretty(inside.args[1]))")
+    what == :resource_error && return LogicError("it ran out of memory. Often a rule that calls itself without end.")
+    LogicError("the engine reported: $text")
 end

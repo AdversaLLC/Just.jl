@@ -43,6 +43,14 @@ new(rules; kw...) = Logic(rules; memory = nothing, kw...)
         @test ask(k, @julog(next(4, Y)))[1].Y === 5 && ask(k, @julog(rest(-1, Y)))[1].Y === mod(-1, 3)
         @test holds(k, @julog(same(1, 2))) && !holds(k, @julog(same(1, 3)))
     end
+    @testset "sums as in Julia, also where the engines give up" begin
+        k = new(@just([c(X, Y) <<= is(Y, X * 9 / 5 + 32), over(X) <<= is(X, 1 / 0), m(X, Y) <<= member(X, [1]) & is(Y, X / 0)]); engine = e)
+        for x in (0.0, -0.0, 100, 1e308, Inf, -Inf, NaN, 2.5, -40, 5e-324)
+            @test isequal(ask(k, @just(c($x, Y)))[1].Y, x * 9 / 5 + 32)
+        end
+        @test ask(k, @just(over(X)))[1].X === Inf
+        @test occursin("no answer", error_text(() -> ask(k, @just(m(X, Y)))))     # Julog has no member: an error, not a wrong no
+    end
     @testset "own rule with an engine's name" begin
         k = new(@julog([length(plank, long) <<= true, append(a, b, c) <<= true, two(X) <<= member(X, [1, 2])]); engine = e)
         @test ask(k, @julog(length(plank, X))) == [(X = :long,)] && ask(k, @julog(append(a, b, X))) == [(X = :c,)]
@@ -58,7 +66,7 @@ new(rules; kw...) = Logic(rules; memory = nothing, kw...)
         @test occursin("used with 1 values, but its rules have 2", error_text(() -> ask(kb, @julog(parent(tom)))))
         @test occursin("built in", error_text(() -> ask(new(@julog([write(X) <<= true]); engine = e), @julog(write(1)))))
         @test occursin("needed before it was known", error_text(() -> ask(new(@julog([f(X) <<= X > 1]); engine = e), @julog(f(X)))))
-        @test occursin("no answer", error_text(() -> ask(new(@julog([z(X) <<= not(z(X)) & z(X), d(X) <<= is(X, 1 / 0)]); engine = e), @julog(d(X)))))
+        @test occursin("no answer", error_text(() -> ask(new(@julog([d(X) <<= is(X, mod(1, 0))]); engine = e), @julog(d(X)))))
         @test occursin("brackets", error_text(() -> ask(new(@julog([n(1) <<= true, a(X) <<= n(X) & X >= 1]); engine = e), @julog(a(1)))))
         @test occursin("halt", error_text(() -> ask(kb, @julog(halt()))))
         loop = new(@julog([up(N) <<= is(M, N + 1) & up(M) & true, ok(1) <<= true]); engine = e, seconds = 1)
@@ -135,4 +143,24 @@ end
     @test length(ask(kb, @julog(parent(X, Y)))) == 3 && isempty(ask(kb, @julog(parent(X, X))))
     add!(kb, @julog([parent(ann, eve) <<= true]))
     @test string(versions(kb)) == "No fast versions in use." && length(ask(kb, @julog(parent(X, Y)))) == 4
+end
+
+"adapter" in PARTS && @testset "failures teach" begin
+    dir = mktempdir()
+    kb = Logic(FAMILY; memory = joinpath(dir, "learned.toml"))
+    @test string(failures(kb)) == "No failures so far."
+    q = @just([grand(tom, X), grand(bob, X), grand(nobody, X)])
+    # Right on the three tests, wrong on a question nobody tested: found by the second look.
+    sly(x) = x == :tom ? [:ann, :joe] : x == :ann ? [:made_up] : Symbol[]
+    faster!(kb, "grand(+,-)", sly; tests = q)
+    @test_logs (:warn, r"swapped out") match_mode = :any for _ in 1:Just.SECOND_LOOK; ask(kb, @just(grand(ann, X))); end
+    @test occursin("on grand(ann, X) the rules say", string(failures(kb)))
+    # The same mistake can never come back, even when the tests given do not look for it.
+    @test occursin("grand(ann, X)", error_text(() -> faster!(kb, "grand(+,-)", sly; tests = q)))
+    @test string(versions(kb)) == "No fast versions in use."
+    ask(kb, @just(grand(tom, X)))
+    @test occursin("Earlier versions went wrong here", string(brief(kb, "grand(+,-)")))
+    faster!(kb, "grand(+,-)", x -> x == :tom ? [:ann, :joe] : Symbol[]; tests = q)      # a right one is welcome
+    @test occursin("grand(+,-)", string(versions(kb)))
+    @test count(==('\n'), read(joinpath(dir, "failures.txt"), String)) == 2
 end
