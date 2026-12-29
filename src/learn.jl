@@ -8,8 +8,9 @@ const Trouble = Union{TooLong,LogicError,SumError}
 mutable struct Lesson
     times::Dict{Symbol,Vector{Float64}}
     asked::Int
+    disputed::Bool    # the engines once gave different answers, so both are asked every time
 end
-Lesson() = Lesson(Dict(:scryer => Float64[], :swi => Float64[]), 0)
+Lesson() = Lesson(Dict(:scryer => Float64[], :swi => Float64[]), 0, false)
 
 mutable struct Lessons
     file::Union{String,Nothing}
@@ -26,7 +27,7 @@ function Lessons(file, rules)
     saved = get(something(TOML.tryparsefile(file) isa Dict ? TOML.tryparsefile(file) : nothing, Dict()), l.rules, Dict())
     for (kind, times) in saved
         times isa Dict || continue
-        l.seen[kind] = Lesson(Dict(e => Float64.(get(times, string(e), Float64[])) for e in (:scryer, :swi)), 0)
+        l.seen[kind] = Lesson(Dict(e => Float64.(get(times, string(e), Float64[])) for e in (:scryer, :swi)), 0, get(times, "disputed", false) === true)
     end
     l
 end
@@ -37,7 +38,7 @@ function save(l::Lessons)
         mkpath(dirname(l.file); mode = 0o700)
         old = isfile(l.file) ? TOML.tryparsefile(l.file) : Dict{String,Any}()
         all = old isa Dict ? old : Dict{String,Any}()
-        all[l.rules] = Dict(k => Dict(string(e) => t for (e, t) in s.times) for (k, s) in l.seen)
+        all[l.rules] = Dict(k => merge!(Dict{String,Any}(string(e) => t for (e, t) in s.times), s.disputed ? Dict("disputed" => true) : Dict()) for (k, s) in l.seen)
         temporary = l.file * ".$(getpid())"
         open(io -> TOML.print(io, all; sorted = true), temporary, "w")
         mv(temporary, l.file; force = true)
@@ -64,14 +65,14 @@ function measured(work, kb, name)
     result, (time_ns() - start) / 1e3
 end
 
-same(a, b) = Set(sprint(show, opened(x)) for x in elements(a)) == Set(sprint(show, opened(x)) for x in elements(b))
+same(a, b) = Set(exact(x) for x in elements(a)) == Set(exact(x) for x in elements(b))
 
 "Asks the engine that learned best; tries both while still learning, and then also compares their answers."
 function choose(work, kb, kind)
     kb.engine == :auto || return work(engine!(kb, kb.engine))
     s = get!(Lesson, kb.lessons.seen, kind)
     s.asked += 1
-    learning = any(length(t) < TRIALS for t in values(s.times)) || s.asked % LOOK_AGAIN == 0
+    learning = s.disputed || any(length(t) < TRIALS for t in values(s.times)) || s.asked % LOOK_AGAIN == 0
     if !learning
         name = best(s)
         try
@@ -98,8 +99,12 @@ function choose(work, kb, kind)
         @warn "Just: $failed could not answer `$kind`, so $(other(failed)) did" reason = sprint(showerror, failure) maxlog = 1 _id = Symbol(kb.lessons.rules, kind)
         return only(values(results))
     end
-    same(results[:swi], results[:scryer]) || throw(LogicError("the two engines give different answers to `$kind`. " *
-        "Look at it with engine = :swi and engine = :scryer; do not trust either one yet."))
+    if !same(results[:swi], results[:scryer])
+        s.disputed = true
+        save(kb.lessons)
+        throw(LogicError("the two engines give different answers to `$kind`. " *
+            "Look at it with engine = :swi and engine = :scryer; do not trust either one yet."))
+    end
     save(kb.lessons)
     results[best(s)]
 end
@@ -110,7 +115,7 @@ function learned(kb)
     for (kind, s) in sort!(collect(kb.lessons.seen); by = first)
         ready = all(length(t) >= TRIALS for t in values(s.times))
         times = join(("$e $(middle(t)) µs" for (e, t) in sort!(collect(s.times); by = first) if !isempty(t)), ", ")
-        push!(lines, "$kind: " * (ready ? "uses $(best(s))" : "still learning") * (isempty(times) ? "" : " ($times)"))
+        push!(lines, "$kind: " * (s.disputed ? "asks both, because they once disagreed" : ready ? "uses $(best(s))" : "still learning") * (isempty(times) ? "" : " ($times)"))
     end
     Explanation(isempty(lines) ? "Nothing learned yet." : join(lines, "\n"))
 end

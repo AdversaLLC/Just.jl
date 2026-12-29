@@ -80,6 +80,78 @@ new(rules; kw...) = Logic(rules; memory = nothing, kw...)
         @test occursin("adult(ann): no", no) && occursin("12 >= 18: no", no)
         @test occursin("nothing in the rules fits", string(why(kb, @julog(age(tom, X)))))
     end
+    @testset "an interrupted question leaves nothing behind" begin
+        k = new(@julog([color(car, red) <<= true, size(car, 7) <<= true, slow(X) <<= between(1, 400000000, X) & (X > 399999999)]); engine = e, seconds = 30)
+        @test ask(k, @julog(color(car, X))) == [(X = :red,)]
+        t = @async try ask(k, @julog(slow(X))) catch err; err end
+        sleep(0.5); schedule(t, InterruptException(); error = true)
+        @test fetch(t) isa InterruptException
+        @test ask(k, @julog(color(car, X))) == [(X = :red,)] && ask(k, @julog(size(car, X))) == [(X = 7,)]
+    end
+    @testset "text without a UTF-8 language setting" begin
+        withenv("LC_ALL" => "C", "LANG" => "C") do
+            k = new(@julog([who(p1, "Zoë") <<= true]); engine = e)
+            @test holds(k, @julog(who(p1, "Zoë"))) && !holds(k, @julog(who(p1, "Zoé"))) && ask(k, @julog(who(p1, X))) == [(X = "Zoë",)]
+        end
+    end
+    @testset "two counts in one rule" begin
+        k = new(@julog([plays(al, red) <<= true, plays(bo, red) <<= true, plays(cy, blue) <<= true, captain(al, red) <<= true,
+            full(T) <<= countall(plays(X, T), 2) & countall(captain(X, T), 1), sizes(A, B) <<= countall(plays(X, red), A) & countall(plays(X, blue), B)]); engine = e)
+        @test holds(k, @julog(full(red))) && !holds(k, @julog(full(blue)))
+        @test ask(k, @julog(sizes(A, B))) == [(A = 2, B = 1)]
+        @test occursin("countall", string(why(k, @julog(full(red)))))
+    end
+    @testset "== works out functions" begin
+        k = new(@julog([at(a, 1) <<= true, at(b, 2) <<= true, at(c, 5) <<= true, tag(max(old, new)) <<= true,
+            beside(X, Y) <<= at(X, A) & at(Y, B) & (abs(A - B) == 1), apart(X, Y) <<= at(X, A) & at(Y, B) & (abs(A - B) != 1)]); engine = e)
+        @test ask(k, @julog(beside(b, Y))) == [(Y = :a,)] && ask(k, @julog(apart(b, Y))) == [(Y = :b,), (Y = :c,)]
+        @test all(holds(k, q) for q in @julog([max(2, 3) == 3, min(2, 3) == 2, sqrt(16) == 4, abs(-7 / 2) == 3.5, 2^3 == 8, round(2.6) == 3, floor(2.6) == 2]))
+        @test holds(k, @julog([tag(T), T == max(old, new)])) && !holds(k, @julog([tag(T), T == max(old, old)]))    # names stay data
+        @test holds(k, @julog(2^(-1) == 0.5)) && !holds(k, @julog(2^(-1) != 0.5))                                  # the same on every engine
+        @test occursin("wrong kind of value", error_text(() -> holds(k, @julog(rem(7, 2.0) == 1))))                # a fault is an error, not a no
+    end
+    @testset "sums of more than two" begin
+        k = new(@julog([add(X, Y, Z, T) <<= is(T, X + Y + Z), mul(X, Y, Z, T) <<= is(T, X * Y * Z / 2), four(X) <<= (X + X + X + X == 8)]); engine = e)
+        @test ask(k, @julog(add(1, 2, 3, T))) == [(T = 6,)] && ask(k, @julog(mul(2, 3, 5, T))) == [(T = 15.0,)]
+        @test holds(k, @julog(four(2))) && !holds(k, @julog(four(3)))
+        # also when the sum arrives as a value, in a question or in a fact
+        k = new(@julog([calc(E, T) <<= is(T, E), price(pen, 1 + 2 + 3) <<= true, total(I, T) <<= price(I, E) & is(T, E), same(E, V) <<= (E == V)]); engine = e)
+        @test ask(k, @julog(calc(1 + 2 + 3, T))) == [(T = 6,)] && ask(k, @julog(total(pen, T))) == [(T = 6,)] && holds(k, @julog(same(2 * 3 * 4, 24)))
+    end
+    @testset "answers that print alike stay apart" begin
+        c(n, a...) = Julog.Compound(n, Julog.Term[x isa Julog.Term ? x : Julog.Const(x) for x in a])
+        k = new([Julog.Clause(c(:has, x), []) for x in (c(:tag, "7"), c(:tag, 7), c(:tag, Symbol("7")), c(:tag, 7.0))]; engine = e)
+        @test length(ask(k, @julog(has(T)))) == 4
+    end
+    @testset "a question can only call rules" begin
+        c(n, a...) = Julog.Compound(n, Julog.Term[x isa Julog.Term ? x : Julog.Const(x) for x in a])
+        file = tempname(); X = Julog.Var(:X)
+        run = c(:shell, Symbol("touch $file"))
+        k = new(@julog([p(a) <<= true, p(b) <<= true, sum3(A, B, C) <<= is(C, A + B), run(G) <<= call(G), do_it(G) <<= G]); engine = e)
+        for q in Any[c(:call, run), c(:call, :shell, Symbol("touch $file")), c(:call, c(:call, run)), c(:not, c(:call, run)), c(:run, run), c(:do_it, run),
+                c(:do_it, c(:not, run)), c(:do_it, c(Symbol(","), run, run)), c(:do_it, c(:(:), :system, run)), c(:do_it, c(:findall, X, run, X)),
+                c(:findall, X, c(:call, run), X), Julog.Term[c(:unifies, X, run), X], Julog.Term[c(:unifies, X, run), c(:call, X)],
+                Julog.Term[c(:unifies, X, :shell), c(:call, X, Symbol("touch $file"))]]
+            @test occursin("no rule or fact called `shell`", error_text(() -> ask(k, q))) || occursin("cannot be called", error_text(() -> ask(k, q)))
+        end
+        @test !isfile(file)
+        @test ask(k, @julog(call(p(X)))) == [(X = :a,), (X = :b,)] && ask(k, @julog(call(sum3, 1, 2, X))) == [(X = 3,)]
+        @test ask(k, @julog(run(p(X)))) == [(X = :a,), (X = :b,)] && holds(k, @julog(do_it(member(2, [1, 2])))) && holds(k, @julog(do_it(2 > 1)))
+        @test ask(k, @julog([unifies(F, sum3(1)), call(F, 4, X)]))[1].X == 5 && holds(k, @julog(do_it(not(p(c)))))
+        @test occursin("p(a): yes", string(why(k, @julog(do_it(p(a))))))
+        # the harmless steps still work in a goal that is only known while running
+        @test all(holds(k, q) for q in @julog([do_it(2 >= 1), do_it(1 <= 2), do_it(1 + 1 == 2), do_it(1 != 2), do_it(call(p(a))), do_it(forall(p(X), p(X)))]))
+        @test ask(k, @julog(do_it(findall(X, p(X), L))))[1].L == [:a, :b] && holds(k, @julog([unifies(G, >=(3)), call(G, 2)])) && !holds(k, @julog([unifies(G, >=(3)), call(G, 4)]))
+        @test occursin("needs a rule's name", error_text(() -> ask(k, c(:call, 1, :x))))
+        # facts cannot carry commands either: these names are acted on while the engine loads the rules
+        fact(h) = [Julog.Clause(h, [])]
+        for h in Any[c(:term_expansion, c(Symbol(":-"), :marker, true), c(Symbol(":-"), run)), c(:goal_expansion, c(:q, :a), run), c(Symbol(":-"), run),
+                c(Symbol("\$allowed"), X), c(Symbol("\$user"), X), c(Symbol("\$list"), X), c(:initialization, run)]
+            @test occursin("built in", error_text(() -> holds(new(fact(h); engine = e), @julog(member(1, [1])))))
+            @test occursin("built in", error_text(() -> (k2 = new(@julog([p(a) <<= true]); engine = e); add!(k2, fact(h)); holds(k2, @julog(p(a))))))
+        end
+        @test !isfile(file)
+    end
     @testset "adding facts" begin
         k = new(FAMILY; engine = e); ask(k, @julog(grand(tom, X)))
         add!(k, @julog([parent(ann, eve) <<= true]))
@@ -108,6 +180,17 @@ end
     @test result.name == :rescued
     list(x) = Julog.Compound(:cons, Julog.Term[Julog.Const(x), Julog.Compound(:cend, Julog.Term[])])
     @test occursin("different answers", error_text(() -> Just.choose(e -> list(e.name), kb, "new kind")))
+    # Once the engines disagree, both are asked every time, also after a restart, so it cannot pass unnoticed.
+    split(k) = error_text(() -> Just.choose(e -> list(e.name), k, "split"))
+    agree(k) = Just.choose(e -> list(:same), k, "split")
+    foreach(_ -> agree(kb), 1:5)
+    kb.lessons.seen["split"].asked = Just.LOOK_AGAIN - 1
+    @test occursin("different answers", split(kb))
+    foreach(_ -> agree(kb), 1:5)
+    @test all(occursin("different answers", split(kb)) for _ in 1:5)
+    @test occursin("once disagreed", string(learned(kb))) && occursin("different answers", split(Logic(FAMILY; memory = file)))
+    seven(x) = Julog.Compound(:cons, Julog.Term[Julog.Compound(:tag, Julog.Term[Julog.Const(x)]), Julog.Compound(:cend, Julog.Term[])])
+    @test occursin("different answers", error_text(() -> Just.choose(e -> seven(e.name == :swi ? 7 : "7"), kb, "print alike")))
     write(file, "not [ toml"); @test ask(Logic(FAMILY; memory = file), q) == first3[1]           # damaged notes do no harm
 end
 
@@ -163,4 +246,31 @@ end
     faster!(kb, "grand(+,-)", x -> x == :tom ? [:ann, :joe] : Symbol[]; tests = q)      # a right one is welcome
     @test occursin("grand(+,-)", string(versions(kb)))
     @test count(==('\n'), read(joinpath(dir, "failures.txt"), String)) == 2
+end
+
+"adapter" in PARTS && @testset "no wrong version slips through" begin
+    # The same question three times is one test.
+    kb = new(FAMILY)
+    @test occursin("different", error_text(() -> faster!(kb, "grand(+,-)", x -> [:ann, :joe]; tests = @just([grand(tom, X), grand(tom, Y), grand(tom, Z)]))))
+    # An answer the rules cannot check in time does not count as right.
+    road = new(@just([road(a, b) <<= true, road(b, a) <<= true, road(c, d) <<= true, get(X, Y) <<= road(X, Y), get(X, Y) <<= road(X, M) & get(M, Y)]);
+        engine = :swi, seconds = 1)
+    faster!(road, "get(+,+)", (x, y) -> x == :c && y == :d; tests = @just([get(c, d), get(d, c), get(c, a)]))
+    answers = @test_logs (:warn, r"could not be checked") match_mode = :any [try holds(road, @just(get(b, b))) catch err; err end for _ in 1:Just.SECOND_LOOK]
+    @test count(==(false), answers) == Just.SECOND_LOOK - 1 && answers[end] isa Exception
+    @test string(versions(road)) == "No fast versions in use." && occursin("could not check", string(failures(road)))
+    faster!(road, "get(+,+)", (x, y) -> x == :c && y == :d; tests = @just([get(c, d), get(d, c), get(c, a)]))    # not a known mistake, so not a test
+    @test occursin("get(+,+)", string(versions(road)))
+    # Putting a version in again does not start the count again.
+    sly(x) = x == :tom ? [:ann, :joe] : x == :bob ? [:made_up] : Symbol[]
+    wrong, tests = 0, @just([grand(tom, X), grand(ann, X), grand(nobody, X)])
+    for _ in 1:5
+        try faster!(kb, "grand(+,-)", sly; tests) catch err; err isa LogicError || rethrow() end
+        wrong += count(!isempty(ask(kb, @just(grand(bob, X)))) for _ in 1:Just.SECOND_LOOK-1)
+    end
+    @test wrong < Just.SECOND_LOOK
+    # A fast version that mixes up text and numbers is not the same as the rules.
+    c(n, a...) = Julog.Compound(n, Julog.Term[x isa Julog.Term ? x : Julog.Const(x) for x in a])
+    tags = new([Julog.Clause(c(:has, x, c(:tag, 7)), []) for x in (:a, :b, :c)])
+    @test occursin("not swapped in", error_text(() -> faster!(tags, "has(+,-)", x -> [c(:tag, "7")]; tests = @just([has(a, T), has(b, T), has(c, T)]))))
 end

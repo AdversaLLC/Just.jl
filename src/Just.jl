@@ -49,12 +49,13 @@ mutable struct Logic
     spent::Dict{String,Spent}
     fast::Dict{String,Fast}
     failed::Vector{Failure}
+    unchecked::Dict{String,Int}    # fast answers since the last one that was compared with the rules
 end
 
 function Logic(rules::AbstractVector; engine::Symbol = :auto, seconds::Real = 5, memory = lessons_file())
     engine in (:auto, :scryer, :swi) || throw(LogicError("there is no engine called $engine; use :auto, :scryer or :swi"))
     clauses = Clause[convert(Clause, r) for r in rules]
-    Logic(clauses, engine, seconds, Dict(), Lessons(memory, clauses), false, Dict(), Dict(), Failure[])
+    Logic(clauses, engine, seconds, Dict(), Lessons(memory, clauses), false, Dict(), Dict(), Failure[], Dict())
 end
 
 "Add rules or facts. The engines pick them up at the next question."
@@ -128,8 +129,7 @@ function by_engine(kb, goals, shown, first, kind)
     rows = choose(kb, kind) do e
         reply(e, message, kb.seconds)
     end
-    # By their text, because Julia finds 1, 1.0 and true equal.
-    unique(repr, [NamedTuple{keys}(Tuple(julia(x) for x in elements(row))) for row in elements(rows)])
+    unique(exact, [NamedTuple{keys}(Tuple(julia(x) for x in elements(row))) for row in elements(rows)])
 end
 
 "Julog has no list helpers; it would quietly say no."
@@ -143,7 +143,7 @@ function by_julog(kb, goals, shown, first, reason)
         throw(reason)
     end
     keys = Tuple(Symbol(string(v.name)) for v in shown)
-    unique(repr, [NamedTuple{keys}(Tuple(julia(Julog.substitute(v, s)) for v in shown)) for s in found])
+    unique(exact, [NamedTuple{keys}(Tuple(julia(Julog.substitute(v, s)) for v in shown)) for s in found])
 end
 
 "Is it true?"

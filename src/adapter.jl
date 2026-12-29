@@ -19,11 +19,12 @@ struct Failure
     question::Term
     reason::String
     when::String
+    is_test::Bool    # false when the rules could not answer either, so there is nothing to compare with
 end
 
 "Writes a failure down, also in a file beside what was learned, so it can be read later."
-function failed!(kb, kind, question, reason)
-    f = Failure(kind, question, reason, Libc.strftime("%Y-%m-%d %H:%M", time()))
+function failed!(kb, kind, question, reason; is_test = true)
+    f = Failure(kind, question, reason, Libc.strftime("%Y-%m-%d %H:%M", time()), is_test)
     push!(kb.failed, f)
     kb.lessons.file === nothing && return
     try
@@ -38,7 +39,7 @@ in_words(f::Failure) = "$(f.when)  $(f.kind): on $(pretty(f.question)) $(replace
 
 "Every fast version that went wrong, and where."
 failures(kb) = Explanation(isempty(kb.failed) ? "No failures so far." : join((in_words(f) for f in kb.failed), "\n"))
-past_mistakes(kb, kind) = unique(f.question for f in kb.failed if f.kind == kind)
+past_mistakes(kb, kind) = Term[f.question for f in kb.failed if f.kind == kind && f.is_test]
 
 const SECOND_LOOK = 100   # one in so many fast answers is compared with the rules
 const FEWEST_TESTS = 3
@@ -111,22 +112,25 @@ function run_fast(work, known, unknown)
     out = work(known...)
     names = Tuple(unknown)
     isempty(names) && return out ? [(;)] : NamedTuple{(),Tuple{}}[]
-    length(names) == 1 && return unique(repr, [NamedTuple{names}((x,)) for x in out])
-    unique(repr, [NamedTuple{names}(Tuple(x)) for x in out])
+    length(names) == 1 && return unique(exact, [NamedTuple{names}((x,)) for x in out])
+    unique(exact, [NamedTuple{names}(Tuple(x)) for x in out])
 end
-same_rows(a, b) = Set(repr(collect(pairs(r))) for r in a) == Set(repr(collect(pairs(r))) for r in b)
+same_rows(a, b) = Set(exact(r) for r in a) == Set(exact(r) for r in b)
 
 """
     faster!(kb, "path(+,-)", f; tests = questions)
 
 Use `f` for this kind of question, if it gives the same answers as the rules on every test,
-and on every question an earlier version got wrong.
+and on every question an earlier version got wrong. Repeated questions count once.
 `f` can be plain Julia, or a call into Rust.
 """
 function faster!(kb, kind::String, f; tests)
     tests = Term[t for t in tests]
-    length(tests) >= FEWEST_TESTS || throw(LogicError("give at least $FEWEST_TESTS test questions"))
-    for q in union(tests, past_mistakes(kb, kind))
+    different = unique(exact, tests)
+    # Without known values, like `parent(-,-)`, there is only one question to ask.
+    only_one = !isempty(tests) && isempty(something(split_question(tests[1:1]), ((1,),))[1])
+    length(different) >= FEWEST_TESTS || only_one || throw(LogicError("give at least $FEWEST_TESTS different test questions; these are $(length(different))"))
+    for q in unique(exact, [tests; past_mistakes(kb, kind)])
         parts = split_question([q])
         parts !== nothing && shape([q], false) == kind || throw(LogicError("$(pretty(q)) is not a question like `$kind`"))
         right = by_rules(kb, [q], false)
@@ -150,6 +154,7 @@ function quick_answer(kb, goals, kind)
     v = get(kb.fast, kind, nothing)
     v === nothing && return nothing
     v.asked += 1
+    unchecked = kb.unchecked[kind] = get(kb.unchecked, kind, 0) + 1    # counted across versions, so a new one gets no fresh start
     got = try
         Base.invokelatest(run_fast, v.work, parts...)
     catch err
@@ -158,9 +163,21 @@ function quick_answer(kb, goals, kind)
         @warn "Just: the fast version of `$kind` failed and was swapped out; the rules answer again" reason = sprint(showerror, err)
         return nothing
     end
-    v.asked % SECOND_LOOK == 0 || return got
-    right = try by_rules(kb, goals, false) catch err; err isa Trouble ? (return got) : rethrow() end
-    same_rows(got, right) && return got
+    unchecked >= SECOND_LOOK || return got
+    right = try
+        by_rules(kb, goals, false)
+    catch err
+        err isa Trouble || rethrow()
+        # An answer nobody could check is not a right answer.
+        delete!(kb.fast, kind)
+        failed!(kb, kind, goals[1], "the rules could not check it: $(sprint(showerror, err))"; is_test = false)
+        @warn "Just: an answer of the fast version of `$kind` could not be checked, so it was swapped out. If the rules only need longer, use Logic(rules; seconds = 60)." question = pretty(goals[1])
+        rethrow()
+    end
+    if same_rows(got, right)
+        kb.unchecked[kind] = 0
+        return got
+    end
     delete!(kb.fast, kind)
     failed!(kb, kind, goals[1], "the rules say $(repr(values.(right))), it says $(repr(values.(got)))")
     @warn "Just: the fast version of `$kind` gave a wrong answer and was swapped out; the rules answer again. Up to $(SECOND_LOOK - 1) answers before this one were not checked." question = pretty(goals[1])

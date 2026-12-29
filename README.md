@@ -45,7 +45,7 @@ brief(family, "grand(+,-)")     # what a person or an AI needs to write a faster
 faster!(family, "grand(+,-)", my_function; tests = my_questions)
 ```
 
-The new version only goes in if it matches the rule on every test question. After that, one answer in 100 is checked against the rule. If one is wrong, the fast version is thrown out and the rule takes over.
+The new version only goes in if it matches the rule on every test question. After that, one answer in 100 is checked against the rule. If one is wrong, the fast version is thrown out and the rule takes over. The same happens when the rule can't finish a check in time: an answer nobody could check doesn't count as right. Putting in a new version doesn't restart the count of 100, and the same test question given twice counts once.
 
 ## How it learns from failures
 
@@ -83,6 +83,9 @@ Pkg.add(url = "https://github.com/AdversaLLC/Just.jl")
 - Every question to an engine costs roughly 0.1 to 0.2 milliseconds. Tiny jobs are better in plain Julia.
 - The engines can't calculate with infinity or NaN. Julog steps in for those questions, which is slower.
 - `why` doesn't work yet with rules that use `cut`.
+- `==` and `!=` work out sums first, including `abs`, `min`, `max`, `sqrt`, `^`, `round`, `floor`, `ceiling`, `truncate`, `sign`, `exp`, `log`, `sin`, `cos`, `tan` and `rem`.
+- A question or a rule can call rules, facts and the built-in steps, and nothing else. `call(shell(...))` is an error, not a command.
+- If the two engines ever disagree on a kind of question, both are asked every time from then on, so you keep seeing it.
 - Only load rules you trust. They run as programs on your computer.
 
 ## What's next

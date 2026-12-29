@@ -24,12 +24,43 @@
 '$ne'(A, B) :- \+ '$eq'(A, B).
 '$val'(A, _) :- var(A), !, throw(error(instantiation_error, compare)).
 '$val'(A, X) :- '$sum'(A), !, X is A.
+% A whole number to a negative power is a decimal number, as in Julia, on every engine.
+'$val'(B ^ E, X) :- '$val'(B, B1), '$val'(E, E1), integer(B1), integer(E1), E1 < 0, !, X is float(B1) ** E1.
+% Given something that is not a number at all, like max(old, new), it is data. Any other fault is an error, not a silent no.
+'$val'(A, X) :- '$function'(A), catch(X is A, error(type_error(evaluable, _), _), fail), !.
 '$val'(A, A).
 '$sum'(A) :- compound(A), functor(A, F, N), '$op'(F, N).
 '$op'(+,2). '$op'(-,2). '$op'(*,2). '$op'(/,2). '$op'(mod,2). '$op'(-,1).
+% These are sums only when their values are numbers; otherwise they are data, like any other structure.
+'$function'(A) :- compound(A), functor(A, F, N), '$name'(F, N).
+'$name'(abs,1). '$name'(sign,1). '$name'(min,2). '$name'(max,2). '$name'(sqrt,1). '$name'(exp,1). '$name'(log,1). '$name'(^,2).
+'$name'(sin,1). '$name'(cos,1). '$name'(tan,1). '$name'(round,1). '$name'(truncate,1). '$name'(floor,1). '$name'(ceiling,1). '$name'(rem,2).
+'$count'(G, N) :- findall(x, G, L), '$len'(L, N).
 '$len'(L, N) :- '$len'(L, 0, N).
 '$len'([], N, N).
 '$len'([_|T], M, N) :- K is M + 1, '$len'(T, K, N).
+
+% A goal that is only known while running may be a rule, a fact or a harmless step, never a command of the engine itself.
+'$goal'(G, _) :- var(G), !, throw(error(instantiation_error, call)).
+'$goal'(F, More) :- '$more'(F, More, G), '$run'(G).
+% The steps that hold other goals check those goals the same way.
+'$run'(not(G)) :- !, \+ '$goal'(G, []).
+'$run'('!'(G)) :- !, \+ '$goal'(G, []).
+'$run'(C) :- C =.. [call, F|More], !, '$goal'(F, More).
+'$run'(findall(T, G, L)) :- !, findall(T, '$goal'(G, []), L).
+'$run'(forall(A, B)) :- !, \+ ( '$goal'(A, []), \+ '$goal'(B, []) ).
+'$run'('<='(A, B)) :- !, A =< B.
+'$run'('=='(A, B)) :- !, '$eq'(A, B).
+'$run'('!='(A, B)) :- !, '$ne'(A, B).
+'$run'(G) :- '$allowed'(G), !, call(G).
+'$run'(G) :- functor(G, Name, N), throw(error(not_a_rule(Name, N), call)).
+'$more'(G, [], G) :- !.
+'$more'(F, More, G) :- F =.. A, '$join'(A, More, B), G =.. B.
+'$join'([], L, L).
+'$join'([H|T], L, [H|M]) :- '$join'(T, L, M).
+'$allowed'(G) :- '$user'(G), !.
+'$allowed'(G) :- '$list'(G), !.
+'$allowed'(true). '$allowed'(false). '$allowed'(fail). '$allowed'(_ > _). '$allowed'(_ < _). '$allowed'(_ >= _). '$allowed'(_ =< _). '$allowed'(_ is _).
 
 % Why something is true: p(Rule, Goal, Reasons), or b(Goal) for a built-in step.
 '$why'(G, _) :- var(G), !, throw(error(instantiation_error, why)).

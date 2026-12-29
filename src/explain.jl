@@ -6,7 +6,7 @@ end
 Base.show(io::IO, e::Explanation) = print(io, e.text)
 Base.string(e::Explanation) = e.text
 
-const WORDS = Dict("\\+" => "not", "=<" => "<=", "\$eq" => "==", "\$ne" => "!=", "=" => "unifies")
+const WORDS = Dict("\\+" => "not", "=<" => "<=", "\$eq" => "==", "\$ne" => "!=", "\$count" => "countall", "=" => "unifies")
 const BETWEEN = Set([:<=, :>=, :<, :>, :(==), :(!=), :+, :-, :*, :/])
 
 function pretty(t::Term)
@@ -18,6 +18,8 @@ function pretty(t::Term)
     end
     name = Symbol(get(WORDS, string(t.name), string(t.name)))
     name == Symbol(",") && return pretty(t.args[1]) * " & " * pretty(t.args[2])
+    name == Symbol("\$goal") && t.args[2].name == :cend && return pretty(t.args[1])
+    name == Symbol("\$goal") && return "call(" * join((pretty(a) for a in [t.args[1]; elements(t.args[2])]), ", ") * ")"
     name == :float && return pretty(t.args[1])
     name in BETWEEN && length(t.args) == 2 && return pretty(t.args[1]) * " $name " * pretty(t.args[2])
     isempty(t.args) ? string(name) : string(name, "(", join((pretty(a) for a in t.args), ", "), ")")

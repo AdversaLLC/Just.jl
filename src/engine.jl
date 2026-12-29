@@ -4,8 +4,9 @@ mutable struct Engine
     name::Symbol
     process::Base.Process
     folder::String
+    stopped::Bool
 end
-alive(e::Engine) = process_running(e.process)
+alive(e::Engine) = !e.stopped && process_running(e.process)
 
 const HELPER = read(joinpath(@__DIR__, "engine.pl"), String)
 Base.include_dependency(joinpath(@__DIR__, "engine.pl"))
@@ -26,12 +27,19 @@ function program_text(name::Symbol, rules)
         println(out, ":- use_module(library(lists), [", join(sort!(lists), ","), "]).")
         (:between, 3) in wanted && println(out, ":- use_module(library(between), [between/3]).")
     else
+        # Text is UTF-8 whatever language the computer is set to.
+        println(out, ":- encoding(utf8).\n:- set_stream(user_input, encoding(utf8)), set_stream(user_output, encoding(utf8)).")
         println(out, ":- use_module(library(lists)).\n:- set_prolog_flag(verbose, silent).\n:- style_check(-singleton).")
         for (n, a) in have
             println(out, ":- redefine_system_predicate(", a == 0 ? atom(n) : call(atom(n), fill("_", a)), ").")
         end
     end
     print(out, HELPER)
+    # The list helpers a goal that is only known while running may use.
+    for (n, a) in sort!(collect(wanted); by = string)
+        println(out, "'\$list'(", call(atom(n), fill("_", a)), ").")
+    end
+    isempty(wanted) && println(out, "'\$list'(_) :- fail.")
     texts = Tuple{Any,String,String}[]
     for r in rules
         w = Writer()
@@ -56,7 +64,7 @@ function start(name::Symbol, rules)
     folder = mktempdir(; prefix = "justjl-")
     file, errors = joinpath(folder, "rules.pl"), joinpath(folder, "errors")
     write(file, program_text(name, rules))
-    e = Engine(name, open(pipeline(command(name, file); stderr = errors), "r+"), folder)
+    e = Engine(name, open(pipeline(command(name, file); stderr = errors), "r+"), folder, false)
     finalizer(x -> kill(x.process, Base.SIGKILL), e)
     said = String[]
     timed(e, 20) do
@@ -72,6 +80,7 @@ function start(name::Symbol, rules)
 end
 
 function stop(e::Engine)
+    e.stopped = true
     kill(e.process, Base.SIGKILL)
     rm(e.folder; recursive = true, force = true)
 end
@@ -98,17 +107,25 @@ Base.showerror(io::IO, e::TooLong) = print(io, "Just: no answer within ", e.seco
     "Often a rule that calls itself before it gets any smaller. Give more time with Logic(rules; seconds = 60).")
 
 function reply(e::Engine, message::String, seconds)
-    answer = timed(e, seconds) do
-        println(e.process, message)
-        flush(e.process)
-        try
-            t = receive(e.process)
-            readline(e.process) == "done" || error("unexpected answer")
-            t
-        catch
-            alive(e) || (stop(e); sleep(0.01))
-            throw(LogicError("$(e.name) stopped while answering, most likely out of memory"))
+    complete = false
+    answer = try
+        found = timed(e, seconds) do
+            println(e.process, message)
+            flush(e.process)
+            try
+                t = receive(e.process)
+                readline(e.process) == "done" || error("unexpected answer")
+                t
+            catch err
+                err isa InterruptException && rethrow()
+                throw(LogicError("$(e.name) stopped while answering, most likely out of memory"))
+            end
         end
+        complete = true
+        found
+    finally
+        # Half an answer would be read as the answer to the next question.
+        complete || stop(e)
     end
     answer.name == :ok && return answer.args[1]
     throw(trouble(answer.args[1]))
@@ -156,6 +173,7 @@ function trouble(e::Term)
     end
     what = inside isa Term && !(inside isa Var) ? inside.name : nothing
     what == :instantiation_error && return LogicError("a value was needed before it was known. Put the step that finds the value earlier in the rule.")
+    what == :not_a_rule && return LogicError("there is no rule or fact called `$(pretty(inside.args[1]))` with $(pretty(inside.args[2])) values, so it cannot be called. Only rules, facts and built-in steps can.")
     what == :type_error && return LogicError("the wrong kind of value: expected $(inside.args[1]), got $(pretty(inside.args[2]))")
     what == :evaluation_error && return SumError("this sum has no answer: $(pretty(inside.args[1]))")
     what == :resource_error && return LogicError("it ran out of memory. Often a rule that calls itself without end.")
